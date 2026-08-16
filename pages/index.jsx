@@ -176,11 +176,24 @@ function formatLongDate(dateStr) {
   return `${y}年${m}月${d}日（${WEEKDAYS[dt.getDay()]}）`;
 }
 
-/** 開啟官方 LINE 對話並預填預約訊息 */
-function buildLineBookingUrl({ date, court, start, end }) {
-  const text = `嗨！我想預約 ${formatLongDate(date)} ${court}場 ${start}–${end} 時段`;
+function buildLineBookingText({ date, court, start, end }) {
+  return `嗨！我想預約 ${formatLongDate(date)} ${court}場 ${start}–${end} 時段`;
+}
+
+/** 開啟官方 LINE 對話並預填預約訊息（僅手機／LINE App 有效） */
+function buildLineBookingUrl(params) {
+  const text = buildLineBookingText(params);
   return `https://line.me/R/oaMessage/${encodeURIComponent(LINE_OA_ID)}/?${encodeURIComponent(text)}`;
 }
+
+/** 電腦瀏覽器無法開 oaMessage；需掃 QR 或用手機 LINE */
+function canOpenLineOaMessage() {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /Line\//i.test(ua) || /Android|iPhone|iPad|iPod/i.test(ua);
+}
+
+const LINE_QR_SRC = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=8&data=${encodeURIComponent(LINE_URL)}`;
 
 function buildMonthGrid(year, month) {
   const first = new Date(year, month - 1, 1);
@@ -273,6 +286,8 @@ export default function TestPickleballPage() {
   const [popupDate, setPopupDate] = useState(null);
   const [popupCourt, setPopupCourt] = useState("A");
   const [selectedSlotKey, setSelectedSlotKey] = useState(null);
+  /** 電腦版：掃碼加入 LINE（oaMessage 深層連結無法在瀏覽器開啟） */
+  const [lineDesktop, setLineDesktop] = useState(null);
   /** 日曆篩選（可複選） */
   const [filterAvailable, setFilterAvailable] = useState(true);
   const [filterFull, setFilterFull] = useState(true);
@@ -353,12 +368,15 @@ export default function TestPickleballPage() {
   }, [viewYear, viewMonth, minMonth, maxMonth]);
 
   useEffect(() => {
-    if (!popupDate) return undefined;
+    if (!popupDate && !lineDesktop) return undefined;
     const onKey = (e) => {
-      if (e.key === "Escape") {
-        setPopupDate(null);
-        setSelectedSlotKey(null);
+      if (e.key !== "Escape") return;
+      if (lineDesktop) {
+        setLineDesktop(null);
+        return;
       }
+      setPopupDate(null);
+      setSelectedSlotKey(null);
     };
     document.body.style.overflow = "hidden";
     window.addEventListener("keydown", onKey);
@@ -366,7 +384,7 @@ export default function TestPickleballPage() {
       document.body.style.overflow = "";
       window.removeEventListener("keydown", onKey);
     };
-  }, [popupDate]);
+  }, [popupDate, lineDesktop]);
 
   const byDateCourt = useMemo(() => {
     const map = {};
@@ -440,6 +458,27 @@ export default function TestPickleballPage() {
   const closePopup = () => {
     setPopupDate(null);
     setSelectedSlotKey(null);
+  };
+
+  const openLineBooking = async (e) => {
+    if (!selectedSlot || !popupDate) return;
+    const params = {
+      date: popupDate,
+      court: popupCourt,
+      start: selectedSlot.start,
+      end: selectedSlot.end,
+    };
+    if (canOpenLineOaMessage()) return;
+    e.preventDefault();
+    const text = buildLineBookingText(params);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+    setLineDesktop({ text, copied });
   };
 
   const switchPopupCourt = (court) => {
@@ -906,6 +945,7 @@ export default function TestPickleballPage() {
                           })}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={openLineBooking}
                           className="inline-flex w-full items-center justify-center rounded-none px-4 py-3.5 text-sm font-extrabold text-white"
                           style={{ background: AM.primary }}
                         >
@@ -920,6 +960,74 @@ export default function TestPickleballPage() {
                       </p>
                     )}
                   </div>
+                </div>
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
+
+        <AnimatePresence>
+          {lineDesktop && (
+            <>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="fixed inset-0 z-[60] bg-[#1F2A37]/50 backdrop-blur-[2px]"
+                onClick={() => setLineDesktop(null)}
+              />
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="line-desktop-title"
+                initial={{ opacity: 0, y: 16 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 16 }}
+                className="fixed z-[61] left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[min(92vw,380px)]"
+              >
+                <div
+                  className="bg-white rounded-none px-5 py-6 text-center"
+                  style={{ boxShadow: "0 24px 80px rgba(31,42,55,0.28)" }}
+                >
+                  <h3
+                    id="line-desktop-title"
+                    className="text-base font-extrabold text-[#1F2A37]"
+                  >
+                    請用手機掃碼加入官方 LINE
+                  </h3>
+                  <p className="mt-2 text-xs text-[#5B6B7C] leading-relaxed">
+                    電腦瀏覽器無法直接開啟 LINE
+                    對話。請用手機相機或 LINE 掃下方 QR，再貼上預約訊息。
+                  </p>
+                  <img
+                    src={LINE_QR_SRC}
+                    alt="官方 LINE QR Code"
+                    width={180}
+                    height={180}
+                    className="mx-auto mt-4"
+                  />
+                  <p
+                    className="mt-4 text-left text-xs leading-relaxed px-3 py-2.5 bg-[#F4F7FB] text-[#1F2A37] break-words"
+                    style={{ border: `1px solid ${AM.border}` }}
+                  >
+                    {lineDesktop.text}
+                  </p>
+                  <p
+                    className="mt-2 text-[11px] font-bold"
+                    style={{ color: AM.success }}
+                  >
+                    {lineDesktop.copied
+                      ? "預約文字已複製，加入後直接貼上即可"
+                      : "請手動複製上方文字後貼到 LINE"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setLineDesktop(null)}
+                    className="mt-4 w-full inline-flex items-center justify-center rounded-none px-4 py-3 text-sm font-extrabold text-white"
+                    style={{ background: AM.primary }}
+                  >
+                    知道了
+                  </button>
                 </div>
               </motion.div>
             </>
