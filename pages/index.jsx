@@ -20,6 +20,9 @@ import {
 const LINE_URL = "https://lin.ee/CBEfgA3";
 /** LINE 官方帳號 Basic ID（供 oaMessage 預填預約文字） */
 const LINE_OA_ID = "@134njeez";
+/** 點擊底部地圖時開啟的 Google 地圖連結 */
+const MAP_LINK =
+  "https://www.google.com/maps/place/%E5%8C%B9%E5%85%8B%E9%A0%98%E5%9F%9F/@24.0824819,120.6397648,17z";
 
 const COURTS = ["A", "B"];
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
@@ -282,6 +285,8 @@ export default function TestPickleballPage() {
   const [viewMonth, setViewMonth] = useState(m0);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
+  /** 載入失敗的月份（例：找不到分頁）→ 該月不可顯示成「可預約」 */
+  const [failedMonths, setFailedMonths] = useState([]);
   const [tick, setTick] = useState(() => new Date());
   const [popupDate, setPopupDate] = useState(null);
   const [popupCourt, setPopupCourt] = useState("A");
@@ -317,12 +322,22 @@ export default function TestPickleballPage() {
       const months = listMonthsInRange(today, maxDate);
       const results = await Promise.all(
         months.map(({ year, month }) =>
-          fetchPickleballSchedule({ year, month }).catch(() => null),
+          fetchPickleballSchedule({ year, month }).catch((err) => {
+            // 不吞錯：記下月份，該月改顯示「請洽 LINE」而非「可預約」
+            console.error("[schedule]", year, month, err?.message || err);
+            return { __failed: true, year, month };
+          }),
         ),
+      );
+      setFailedMonths(
+        results
+          .filter((r) => r?.__failed)
+          .map(({ year, month }) => `${year}-${pad2(month)}`),
       );
       const bookings = [];
       const seen = new Set();
       for (const r of results) {
+        if (r?.__failed) continue;
         for (const b of r?.bookings || []) {
           if (!b?.date || b.date < today || b.date > maxDate) continue;
           const key = `${b.date}|${b.court}|${b.start}|${b.end}|${b.status}|${b.name || ""}`;
@@ -334,7 +349,7 @@ export default function TestPickleballPage() {
       setPayload({
         venue: results.find((r) => r?.venue)?.venue || PICKLEBALL_VENUE,
         bookings,
-        source: results.find((r) => r)?.source || "sheets",
+        source: results.find((r) => r?.source)?.source || "sheets",
         fetchedAt: new Date().toISOString(),
         minDate: today,
         maxDate,
@@ -408,6 +423,18 @@ export default function TestPickleballPage() {
     [viewYear, viewMonth],
   );
 
+  /** 目前檢視的月份資料是否載入失敗 */
+  const viewMonthFailed = failedMonths.includes(
+    `${viewYear}-${pad2(viewMonth)}`,
+  );
+  /** 其他月份的失敗清單（顯示在提示列） */
+  const otherFailedLabels = failedMonths
+    .filter((k) => k !== `${viewYear}-${pad2(viewMonth)}`)
+    .map((k) => {
+      const [y, m] = k.split("-").map(Number);
+      return `${y} 年 ${m} 月`;
+    });
+
   const goMonth = (delta) => {
     const next = shiftMonth(viewYear, viewMonth, delta);
     if (cmpMonth(next, minMonth) < 0 || cmpMonth(next, maxMonth) > 0) return;
@@ -417,6 +444,8 @@ export default function TestPickleballPage() {
 
   const openDayPopup = (date) => {
     if (date < todayStr || date > maxDateStr) return;
+    // 該月資料載入失敗時不開時段表，避免顯示錯誤的空場
+    if (failedMonths.includes(date.slice(0, 7))) return;
     const courts = byDateCourt[date] || { A: [], B: [] };
     const summary = summarizeDay(courts, date, tick);
     if (!summary.dayBookable) return;
@@ -574,6 +603,47 @@ export default function TestPickleballPage() {
             />
           </div>
 
+          {/* 資料載入異常提示：絕不讓失敗的月份看起來像「有空場」 */}
+          {failedMonths.length > 0 && (
+            <div
+              role="status"
+              className="mb-3 rounded-none border px-4 py-3 flex items-start gap-3"
+              style={{ background: AM.warnSoft, borderColor: "#F3D9A4" }}
+            >
+              <span
+                className="shrink-0 w-5 h-5 mt-[1px] flex items-center justify-center text-xs font-extrabold text-white"
+                style={{ background: AM.warn }}
+                aria-hidden
+              >
+                !
+              </span>
+              <div className="min-w-0 text-xs sm:text-sm leading-relaxed text-[#7A5410]">
+                {viewMonthFailed ? (
+                  <>
+                    <strong className="font-extrabold">
+                      本月預約資料暫時無法載入
+                    </strong>
+                    ，日曆上的狀態僅供參考，請直接透過 LINE 確認空場。
+                  </>
+                ) : (
+                  <>
+                    {otherFailedLabels.join("、")}
+                    的預約資料暫時無法載入，該月狀態請透過 LINE 確認。
+                  </>
+                )}
+                <a
+                  href={LINE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ml-1 font-extrabold underline underline-offset-2"
+                  style={{ color: "#5F4109" }}
+                >
+                  開啟官方 LINE
+                </a>
+              </div>
+            </div>
+          )}
+
           {/* Calendar card（Amelia month calendar） */}
           <section
             className="rounded-none bg-white border overflow-hidden"
@@ -640,14 +710,18 @@ export default function TestPickleballPage() {
                   const isOutOfRange = cell.date > maxDateStr;
                   const isClosedDay = isPast || isOutOfRange;
                   const isSelected = popupDate === cell.date;
-                  const dayBookable = !isClosedDay && summary.dayBookable;
-                  const isFull = !isClosedDay && !dayBookable;
+                  // 資料載入失敗 → 狀態未知，一律不可點、不標示為可預約
+                  const isUnknown = viewMonthFailed && !isClosedDay;
+                  const dayBookable =
+                    !isClosedDay && !isUnknown && summary.dayBookable;
+                  const isFull = !isClosedDay && !isUnknown && !dayBookable;
 
-                  // 過期／超出可約範圍一律顯示（反白不可點）；其餘依篩選
+                  // 過期／超出可約範圍／狀態未知一律顯示（反白不可點）；其餘依篩選
                   const showByFilter =
                     (dayBookable && filterAvailable) || (isFull && filterFull);
                   const visible =
                     isClosedDay ||
+                    isUnknown ||
                     (!filterAvailable && !filterFull) ||
                     showByFilter;
 
@@ -680,6 +754,11 @@ export default function TestPickleballPage() {
                     border = "#E2E5EA";
                     color = "#A8B0BA";
                     label = "不可約";
+                  } else if (isUnknown) {
+                    bg = AM.warnSoft;
+                    border = "#F3D9A4";
+                    color = "#9A6B12";
+                    label = "洽 LINE";
                   } else if (isFull) {
                     bg = "#F0F2F5";
                     border = "#E4E8ED";
@@ -697,8 +776,8 @@ export default function TestPickleballPage() {
                     <button
                       key={cell.date}
                       type="button"
-                      disabled={isClosedDay || isFull}
-                      aria-disabled={isClosedDay || isFull}
+                      disabled={isClosedDay || isFull || isUnknown}
+                      aria-disabled={isClosedDay || isFull || isUnknown}
                       onClick={() => dayBookable && openDayPopup(cell.date)}
                       className="aspect-square rounded-none border text-left p-1 sm:p-2 flex flex-col transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:hover:brightness-100 hover:brightness-[0.98]"
                       style={{
@@ -755,6 +834,64 @@ export default function TestPickleballPage() {
               </a>
             </div>
           </div>
+
+          {/* Google Map：點擊整張地圖可開啟 Google 地圖 */}
+          <section
+            className="mt-6 rounded-none bg-white border overflow-hidden"
+            style={{ borderColor: AM.border }}
+          >
+            <div
+              className="px-5 py-4 border-b flex flex-wrap items-center justify-between gap-2"
+              style={{ borderColor: AM.border }}
+            >
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-[#1F2A37]">
+                  球場位置
+                </h2>
+                <p className="text-xs mt-1" style={{ color: AM.muted }}>
+                  {PICKLEBALL_VENUE.name}　·　點擊地圖開啟 Google 地圖導航
+                </p>
+              </div>
+              <a
+                href={MAP_LINK}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center rounded-none px-4 py-2.5 text-xs font-bold text-white"
+                style={{ background: AM.primary }}
+              >
+                開啟導航
+              </a>
+            </div>
+
+            <a
+              href={MAP_LINK}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`在 Google 地圖開啟 ${PICKLEBALL_VENUE.name}`}
+              className="group relative block w-full h-[280px] sm:h-[380px]"
+            >
+              <iframe
+                src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3642.5404687268388!2d120.63976477596049!3d24.08248187844478!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x34693b00106c9e9d%3A0x51602a2c2f6642e4!2z5Yy55YWL6aCY5Z-f!5e0!3m2!1szh-TW!2stw!4v1798204830047!5m2!1szh-TW!2stw"
+                title={`${PICKLEBALL_VENUE.name} 地圖`}
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                style={{ border: 0 }}
+                allowFullScreen
+                loading="lazy"
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+              <span
+                className="absolute inset-0 transition-colors group-hover:bg-[#1F2A37]/10"
+                aria-hidden
+              />
+              <span
+                className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-none px-3 py-2 text-[11px] font-bold shadow"
+                style={{ background: "#FFFFFF", color: AM.primaryText }}
+                aria-hidden
+              >
+                在 Google 地圖開啟
+              </span>
+            </a>
+          </section>
         </div>
 
         {/* Amelia-like day detail popup */}
